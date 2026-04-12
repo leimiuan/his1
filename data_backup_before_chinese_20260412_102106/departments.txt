@@ -1,0 +1,9 @@
+科室编号	科室名称
+DEPT01	Emergency
+DEPT02	Surgery
+DEPT03	Internal
+DEPT04	ICU
+DEPT05	Pediatrics
+DEPT06	Orthopedics
+DEPT07	Imaging
+DEPT08	Pharmacy

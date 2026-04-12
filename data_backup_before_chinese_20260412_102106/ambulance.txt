@@ -1,0 +1,5 @@
+﻿车辆编号	司机	状态	位置
+AMB001 DriverA 0 StationEast
+AMB002 DriverB 1 CityCenter
+AMB003 DriverC 2 SterilizationBay
+AMB004 DriverD 0 StationWest

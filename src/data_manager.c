@@ -942,6 +942,9 @@ void load_nurses() {
   while (fgets(line, sizeof(line), fp)) {
     line[strcspn(line, "\r\n")] = '\0';
     if (strlen(line) == 0) continue;
+    if (strstr(line, "护士编号") != NULL && strstr(line, "护士姓名") != NULL) {
+      continue;
+    }
 
     NurseNode* node = (NurseNode*)calloc(1, sizeof(NurseNode));
     if (sscanf(line, "%[^|]|%[^|]|%[^|]|%d", node->id, node->name,
@@ -961,6 +964,8 @@ void load_nurses() {
 void save_nurses() {
   FILE* fp = fopen("data/nurses.txt", "w");
   if (!fp) return;
+
+  fprintf(fp, "护士编号|护士姓名|科室编号|职称等级\n");
 
   NurseNode* curr = nurse_head;
   while (curr) {
@@ -1342,9 +1347,10 @@ void save_beds(const char* f) {
 void save_records(const char* f) {
   FILE* fp = fopen(f, "w");
   if (!fp) return;
-  fprintf(fp,
-          "记录编号\t患者编号\t医生编号\t类型\t日期\t队列号\t状态\t描述\t总费用"
-          "\t医保支付\t个人支付\n");
+  fprintf(
+      fp,
+      "记录编号\t患者编号\t来源编号\t类型代码\t日期\t排队序号\t状态码\t业务描"
+      "述\t总费用\t医保统筹\t个人实付\n");
   for (RecordNode* c = record_head; c; c = c->next)
     fprintf(fp, "%s\t%s\t%s\t%d\t%s\t%d\t%d\t%s\t%.2f\t%.2f\t%.2f\n",
             c->record_id, c->patient_id, c->doctor_id, (int)c->type, c->date,

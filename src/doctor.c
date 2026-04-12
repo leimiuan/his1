@@ -19,9 +19,53 @@
 #include "utils.h"
 
 // --- 辅助工具 ---
+// 获取当前日期的字符串前缀（格式：YYYY-MM-DD）
 static void get_today_prefix(char* today_str) {
   get_current_time_str(today_str);
   today_str[10] = '\0';
+}
+
+static int is_visible_in_my_queue(const RecordNode* record,
+                                  const char* doctor_id,
+                                  const char* today_prefix) {
+  if (!record) {
+    return 0;
+  }
+  if (record->type != RECORD_REGISTRATION && record->type != RECORD_EMERGENCY) {
+    return 0;
+  }
+  if (strcmp(record->doctor_id, doctor_id) != 0) {
+    return 0;
+  }
+  if (strncmp(record->date, today_prefix, 10) != 0) {
+    return 0;
+  }
+  if (record->status == -1) {
+    return 0;
+  }
+  if (strstr(record->description, "|CALLED") != NULL ||
+      strstr(record->description, "|DONE") != NULL) {
+    return 0;
+  }
+
+  // 门诊必须已缴费才算候诊；急诊允许先诊疗后缴费
+  if (record->type == RECORD_REGISTRATION && record->status != 1) {
+    return 0;
+  }
+
+  return 1;
+}
+
+// 返回当前医生正在主刀的手术室；若无则返回 NULL
+static OperatingRoomNode* find_active_room_for_doctor(const char* doctor_id) {
+  OperatingRoomNode* room = or_head;
+  while (room) {
+    if (room->status == 1 && strcmp(room->current_doctor, doctor_id) == 0) {
+      return room;
+    }
+    room = room->next;
+  }
+  return NULL;
 }
 
 /* ==========================================================================
@@ -59,12 +103,7 @@ void view_my_queue(DoctorNode* doctor) {
     // 物理隔离：只看分配给自己的、当天的、且未被叫号的挂号记录
     // 寻找该医生今天处理过的挂号记录
     // 寻找该医生今天处理过的挂号记录 (只抓取还在外面排队的)
-    if ((curr->type == RECORD_REGISTRATION || curr->type == RECORD_EMERGENCY) &&
-        strcmp(curr->doctor_id, doctor->id) == 0 &&
-        strncmp(curr->date, today, 10) == 0 &&
-        strstr(curr->description, "|CALLED") ==
-            NULL &&  // 【核心修复】：只看还没被叫号的！
-        strstr(curr->description, "|DONE") == NULL) {
+    if (is_visible_in_my_queue(curr, doctor->id, today)) {
       PatientNode* p = find_outpatient_by_id(curr->patient_id);
       if (!p) p = find_inpatient_by_id(curr->patient_id);
 
@@ -135,9 +174,7 @@ PatientNode* call_next_patient(DoctorNode* doctor) {
   // 呼叫逻辑：第一遍，雷达全开，优先扫描急诊室队列！
   while (curr) {
     if (curr->type == RECORD_EMERGENCY &&
-        strstr(curr->description, "|CALLED") == NULL &&
-        strcmp(curr->doctor_id, doctor->id) == 0 &&
-        strncmp(curr->date, today, 10) == 0) {
+        is_visible_in_my_queue(curr, doctor->id, today)) {
       if (!target || curr->queue_number < target->queue_number) {
         target = curr;
       }
@@ -150,13 +187,7 @@ PatientNode* call_next_patient(DoctorNode* doctor) {
     curr = record_head;
     while (curr) {
       // 【核心修复：同时扫描普通门诊与急诊，且施加双重状态拦截】
-      if ((curr->type == RECORD_REGISTRATION ||
-           curr->type == RECORD_EMERGENCY) &&
-          strstr(curr->description, "|CALLED") == NULL &&
-          strstr(curr->description, "|DONE") ==
-              NULL &&  // 双重保险：坚决不叫已经看完的
-          strcmp(curr->doctor_id, doctor->id) == 0 &&
-          strncmp(curr->date, today, 10) == 0) {
+      if (is_visible_in_my_queue(curr, doctor->id, today)) {
         // 找到排队号最小的（最靠前的）作为目标
         if (!target || curr->queue_number < target->queue_number) {
           target = curr;
@@ -1074,8 +1105,6 @@ void doctor_subsystem() {
     if (current_patient) {
       printf(COLOR_YELLOW "-> 正在接诊门诊患者: %s（%s）\n" COLOR_RESET,
              current_patient->name, current_patient->id);
-    } else {
-      printf("-> 当前处于空闲待命状态\n");
     }
 
     // ====== 【核心修复：查房强提醒引擎】 ======
@@ -1123,7 +1152,14 @@ void doctor_subsystem() {
         view_my_queue(doctor);
         break;
       case 2:
-        current_patient = call_next_patient(doctor);
+        if (find_active_room_for_doctor(doctor->id)) {
+          printf(COLOR_RED
+                 "您当前仍在手术中，请先执行 [7] "
+                 "结束当台手术，再呼叫下一位患者。\n" COLOR_RESET);
+          wait_for_enter();
+        } else {
+          current_patient = call_next_patient(doctor);
+        }
         break;
       case 3:
         if (current_patient)
@@ -1182,35 +1218,49 @@ void doctor_subsystem() {
           wait_for_enter();
         }
         break;
-      case 7:
-        if (!current_patient) {
-          printf(COLOR_YELLOW "当前没有正在接诊/手术的患者！\n" COLOR_RESET);
+      case 7: {
+        OperatingRoomNode* active_room =
+            find_active_room_for_doctor(doctor->id);
+        char surgery_patient_id[MAX_ID_LEN] = {0};
+
+        if (!active_room) {
+          printf(COLOR_YELLOW "您当前没有正在主刀的手术记录。\n" COLOR_RESET);
           wait_for_enter();
           break;
         }
-        finish_surgery_service(doctor);
-        char today[32];
-        get_current_time_str(today);
-        today[10] = '\0';
-        RecordNode* curr = record_head;
 
-        while (curr) {
-          if (strcmp(curr->patient_id, current_patient->id) == 0 &&
-              strcmp(curr->doctor_id, doctor->id) == 0 &&
-              strncmp(curr->date, today, 10) == 0 &&
-              strstr(curr->description, "|CALLED") != NULL &&
-              strstr(curr->description, "|DONE") == NULL) {
-            strcat(curr->description, "|DONE");
-            break;
+        strcpy(surgery_patient_id, active_room->current_patient);
+        finish_surgery_service(doctor);
+
+        // 标记该患者最近一条手术记录为已完成，避免形成“房间空了但记录未闭环”
+        if (surgery_patient_id[0] != '\0' &&
+            strcmp(surgery_patient_id, "N/A") != 0) {
+          RecordNode* r = record_head;
+          while (r) {
+            if (r->type == RECORD_SURGERY &&
+                strcmp(r->patient_id, surgery_patient_id) == 0 &&
+                strcmp(r->doctor_id, doctor->id) == 0 && r->status != -1) {
+              r->status = 1;
+              if (strstr(r->description, "|SURG_DONE") == NULL) {
+                strcat(r->description, "|SURG_DONE");
+              }
+              break;
+            }
+            r = r->next;
           }
-          curr = curr->next;
         }
-        current_patient = NULL;
+
+        // 若当前接诊对象正是该手术患者，则清空工作上下文
+        if (current_patient &&
+            strcmp(current_patient->id, surgery_patient_id) == 0) {
+          current_patient = NULL;
+        }
+
         save_system_data();  // 术后自动落盘
         printf(COLOR_CYAN
-               "\n【系统提示】当前手术已结束，接诊状态已清空。\n"
-               "可随时呼叫下一位患者。\n" COLOR_RESET);
-        break;
+               "\n【系统提示】当台手术已结束，手术室患者已完成出室。"
+               "\n" COLOR_RESET);
+      } break;
       case 8:
         view_operating_room_status();
         break;

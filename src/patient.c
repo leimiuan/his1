@@ -101,6 +101,38 @@ static int is_waiting_registration(const RecordNode* record) {
 }
 
 /**
+ * @brief 判定记录是否应出现在医生候诊队列中（与医生端口径保持一致）
+ */
+static int is_visible_in_doctor_queue(const RecordNode* record,
+                                      const char* doctor_id,
+                                      const char* day_prefix) {
+  if (!is_registration_record(record)) {
+    return 0;
+  }
+  if (doctor_id && doctor_id[0] != '\0' &&
+      strcmp(record->doctor_id, doctor_id) != 0) {
+    return 0;
+  }
+  if (day_prefix && day_prefix[0] != '\0' &&
+      strncmp(record->date, day_prefix, 10) != 0) {
+    return 0;
+  }
+  if (record->status == -1) {
+    return 0;
+  }
+  if (strstr(record->description, "|CALLED") != NULL ||
+      strstr(record->description, "|DONE") != NULL) {
+    return 0;
+  }
+
+  // 门诊必须已缴费才可进入候诊；急诊允许先诊疗后缴费
+  if (record->type == RECORD_REGISTRATION && record->status != 1) {
+    return 0;
+  }
+  return 1;
+}
+
+/**
  * @brief 字符串解析器：提取 YYYY-MM-DD
  */
 static int parse_ymd10(const char* text, int* year, int* month, int* day) {
@@ -392,28 +424,23 @@ void check_queue_status(PatientNode* patient) {
   RecordNode* waiting = NULL;
   RecordNode* unpaid = NULL;
   int ahead = 0;
+  char today[32] = {0};
+
+  get_today_prefix(today);
 
   print_header("排队状态");
 
   // 1. 扫描患者名下的挂号记录
   while (curr) {
     if (strcmp(curr->patient_id, patient->id) == 0 &&
-        (curr->type == RECORD_REGISTRATION || curr->type == RECORD_EMERGENCY) &&
-        strstr(curr->description, "|CALLED") ==
-            NULL) {  // 必须是未被医生呼叫过的
-
-      // 【核心修复】：急诊记录无视缴费状态，直接获取排队特权！
-      if (curr->type == RECORD_EMERGENCY) {
-        waiting = curr;
-        break;
-      }
-      // 普通门诊记录：必须已缴费 (status == 1) 才能排队
-      else if (curr->status == 1) {
-        waiting = curr;
-        break;
-      }
-      // 普通门诊且未缴费，记录下来用于后续拦截提示
-      else if (curr->status == 0) {
+        strncmp(curr->date, today, 10) == 0 && is_registration_record(curr)) {
+      if (is_visible_in_doctor_queue(curr, NULL, today)) {
+        if (!waiting || curr->queue_number < waiting->queue_number) {
+          waiting = curr;
+        }
+      } else if (curr->type == RECORD_REGISTRATION && curr->status == 0 &&
+                 strstr(curr->description, "|CALLED") == NULL &&
+                 strstr(curr->description, "|DONE") == NULL) {
         if (!unpaid) unpaid = curr;
       }
     }
@@ -434,27 +461,13 @@ void check_queue_status(PatientNode* patient) {
     return;
   }
 
-  // 3. 计算前方排队人数
-  DoctorNode* waiting_doctor = find_doctor_by_id(waiting->doctor_id);
-  if (!waiting_doctor) {
-    printf("错误：无法找到医生信息。\n");
-    wait_for_enter();
-    return;
-  }
+  // 3. 计算前方排队人数（严格按“同医生、同日、同候诊口径”）
   curr = record_head;
   while (curr) {
-    DoctorNode* curr_doctor = find_doctor_by_id(curr->doctor_id);
-    if (curr_doctor &&
-        strcmp(curr_doctor->dept_id, waiting_doctor->dept_id) == 0 &&
-        (curr->type == RECORD_REGISTRATION || curr->type == RECORD_EMERGENCY) &&
-        strstr(curr->description, "|CALLED") == NULL) {
-      // 只有同为急诊（或门诊已缴费）的才算在有效队列内
-      int is_valid_queue =
-          (curr->type == RECORD_EMERGENCY) || (curr->status == 1);
-
-      if (is_valid_queue && curr->queue_number < waiting->queue_number) {
-        ahead++;
-      }
+    if (curr != waiting &&
+        is_visible_in_doctor_queue(curr, waiting->doctor_id, today) &&
+        curr->queue_number < waiting->queue_number) {
+      ahead++;
     }
     curr = curr->next;
   }
