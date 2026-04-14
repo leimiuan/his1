@@ -663,8 +663,14 @@ void patient_self_register(PatientNode* me) {
     printf("2. 危重 (急性心梗/严重呼吸困难)  -> 2级响应 (重度)\n");
     printf("3. 急症 (骨折/剧烈腹痛/高烧)     -> 3级响应 (中度)\n");
     printf("4. 非急症 (感冒/开药/单纯想快点) -> 4级响应 (轻度)\n");
-    printf("请选择您的病情等级 (1-4): ");
-    triage_level = safe_get_int();
+    while (1) {
+      printf("请选择您的病情等级 (1-4): ");
+      triage_level = safe_get_int();
+      if (triage_level >= 1 && triage_level <= 4) {
+        break;
+      }
+      printf(COLOR_RED "分诊等级必须在 1-4 之间，请重新输入。\n" COLOR_RESET);
+    }
 
     int base_score = 900;  // 默认非急症号段
     if (triage_level == 1)

@@ -446,10 +446,14 @@ void book_surgery_service(DoctorNode* doctor, PatientNode* patient) {
   printf("2. 二级手术 (阑尾切除等，有一定风险)\n");
   printf("3. 三级手术 (胃大部切除、甲状腺切除，风险较高)\n");
   printf("4. 四级手术 (心脏搭桥、器官移植，高难高危)\n");
-  printf("请输入手术级别 (1-4): ");
-  requested_level = safe_get_int();
-
-  if (requested_level < 1 || requested_level > 4) return;
+  while (1) {
+    printf("请输入手术级别 (1-4): ");
+    requested_level = safe_get_int();
+    if (requested_level >= 1 && requested_level <= 4) {
+      break;
+    }
+    printf(COLOR_RED "手术级别必须在 1-4 之间，请重新输入。\n" COLOR_RESET);
+  }
 
   // 默认主刀是自己
   strcpy(actual_surgeon_id, doctor->id);
