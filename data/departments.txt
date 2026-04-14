@@ -1,9 +1,9 @@
 科室编号	科室名称
-DEPT08	Pharmacy
-DEPT07	Imaging
-DEPT06	Ortho
-DEPT05	Pediatrics
-DEPT04	ICU
-DEPT03	NeuroMed
-DEPT02	Surgery
-DEPT01	InternalMed
+DEPT01	内科
+DEPT02	外科
+DEPT03	神经内科
+DEPT04	重症监护科
+DEPT05	儿科
+DEPT06	骨科
+DEPT07	影像科
+DEPT08	药学部

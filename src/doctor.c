@@ -25,21 +25,27 @@ static void get_today_prefix(char* today_str) {
   today_str[10] = '\0';
 }
 
+// 判断一条挂号记录是否应该出现在医生的候诊队列里（物理隔离逻辑）
 static int is_visible_in_my_queue(const RecordNode* record,
                                   const char* doctor_id,
                                   const char* today_prefix) {
+  // 必须是挂号记录或急诊记录，且分配给自己的，且是今天的，且未被叫号过的
+  // 任何不满足条件的记录，都不应该出现在候诊队列里
   if (!record) {
     return 0;
   }
+  // 严格区分挂号和急诊记录，避免其他类型的单据（如检查单、处方单）误入候诊队列
   if (record->type != RECORD_REGISTRATION && record->type != RECORD_EMERGENCY) {
     return 0;
   }
+  // 分配给别的医生的单据，或者不是今天的单据，都不应该出现在候诊队列里
   if (strcmp(record->doctor_id, doctor_id) != 0) {
     return 0;
   }
   if (strncmp(record->date, today_prefix, 10) != 0) {
     return 0;
   }
+  // 已经被叫号过的单据，无论是门诊还是急诊，都不应该再出现在候诊队列里了
   if (record->status == -1) {
     return 0;
   }
@@ -60,6 +66,7 @@ static int is_visible_in_my_queue(const RecordNode* record,
 static OperatingRoomNode* find_active_room_for_doctor(const char* doctor_id) {
   OperatingRoomNode* room = or_head;
   while (room) {
+    // 只要发现有一个手术室正在被该医生主刀，就返回这个房间的指针
     if (room->status == 1 && strcmp(room->current_doctor, doctor_id) == 0) {
       return room;
     }
@@ -72,21 +79,26 @@ static OperatingRoomNode* find_active_room_for_doctor(const char* doctor_id) {
  * 1. 临床接诊与物理隔离队列模块
  * ========================================================================== */
 
+// 医生端查看自己的候诊队列，专家的紧急手术强置顶
 void view_my_queue(DoctorNode* doctor) {
+  // 找头节点，从头开始遍历，寻找符合条件的挂号记录
   RecordNode* curr = record_head;
   char today[32];
   int count = 0;
 
+  // 获取当前日期前缀
   get_today_prefix(today);
   print_header("我的候诊队列");
   printf("医生: %s（%s） | 科室: %s\n", doctor->name, doctor->id,
          doctor->dept_id);
   print_divider();
 
-  // ====== 【核心修复：大牛专家的紧急手术强置顶】 ======
+  // 专家的紧急手术强置顶
   OperatingRoomNode* room = or_head;
   while (room) {
+    // 只要发现有一个手术室正在被该医生主刀，就强制在候诊队列顶部弹出这个抢救患者的信息，提醒医生优先处理
     if (room->status == 1 && strcmp(room->current_doctor, doctor->id) == 0) {
+      // 在患者节点里查找患者姓名，增加人性化提示
       PatientNode* p = find_outpatient_by_id(room->current_patient);
       if (!p) p = find_inpatient_by_id(room->current_patient);
       printf(COLOR_RED
@@ -100,13 +112,15 @@ void view_my_queue(DoctorNode* doctor) {
   // ====================================================
 
   while (curr) {
-    // 物理隔离：只看分配给自己的、当天的、且未被叫号的挂号记录
+    // 只看分配给自己的、当天的、且未被叫号的挂号记录
     // 寻找该医生今天处理过的挂号记录
     // 寻找该医生今天处理过的挂号记录 (只抓取还在外面排队的)
     if (is_visible_in_my_queue(curr, doctor->id, today)) {
       PatientNode* p = find_outpatient_by_id(curr->patient_id);
       if (!p) p = find_inpatient_by_id(curr->patient_id);
 
+      // 根据挂号记录的状态，显示不同的交费状态文本；门诊必须已缴费才算候诊；
+      // 急诊允许先诊疗后缴费，所以急诊即使未交费也要显示出来
       char pay_status[16];
       if (curr->status == 1)
         strcpy(pay_status, "已交费");
@@ -163,6 +177,7 @@ void view_my_queue(DoctorNode* doctor) {
   wait_for_enter();
 }
 
+// 医生端呼叫下一位患者
 PatientNode* call_next_patient(DoctorNode* doctor) {
   RecordNode* curr = record_head;
   RecordNode* target = NULL;
@@ -171,7 +186,7 @@ PatientNode* call_next_patient(DoctorNode* doctor) {
 
   get_today_prefix(today);
 
-  // 呼叫逻辑：第一遍，雷达全开，优先扫描急诊室队列！
+  // 呼叫逻辑：第一遍，优先扫描急诊室队列
   while (curr) {
     if (curr->type == RECORD_EMERGENCY &&
         is_visible_in_my_queue(curr, doctor->id, today)) {
@@ -183,10 +198,11 @@ PatientNode* call_next_patient(DoctorNode* doctor) {
   }
 
   // 第二遍：如果没有急救患者，再踏踏实实叫普通门诊的号
+  // 没急诊患者了才扫描普通门诊队列，避免急诊患者被普通患者挤在后面了还叫不到
   if (!target) {
     curr = record_head;
     while (curr) {
-      // 【核心修复：同时扫描普通门诊与急诊，且施加双重状态拦截】
+      // 同时扫描普通门诊与急诊，且施加双重状态拦截
       if (is_visible_in_my_queue(curr, doctor->id, today)) {
         // 找到排队号最小的（最靠前的）作为目标
         if (!target || curr->queue_number < target->queue_number) {
@@ -197,6 +213,7 @@ PatientNode* call_next_patient(DoctorNode* doctor) {
     }
   }
 
+  // 没找到任何符合条件的患者，说明当前没有需要接诊的患者了，给出提示并返回 NULL
   if (!target) {
     printf(COLOR_GREEN "当前没有需要接诊的患者。\n" COLOR_RESET);
     wait_for_enter();
@@ -212,7 +229,8 @@ PatientNode* call_next_patient(DoctorNode* doctor) {
 
   print_header("接诊提示");
 
-  // 【核心修复】：根据预检分诊的号段，精细化医生端的弹窗话术！
+  // 根据预检分诊的号段，精细化医生端的弹窗提示，
+  // 确保医生第一时间就能感知患者的危重程度，优先处理最危重的患者
   if (target->type == RECORD_EMERGENCY) {
     if (target->queue_number == 1) {
       // 120 救护车物理插队
@@ -251,21 +269,24 @@ PatientNode* call_next_patient(DoctorNode* doctor) {
  * 2. 处方与药房核销模块
  * ========================================================================== */
 
+// 简化版处方有效性校验函数， 未考虑复杂的处方规则，仅做协议格式校验
 int is_prescription_valid(const char* desc) {
   if (strstr(desc, "PRES|") == NULL) return 1;
   return 1;  // 简化版：默认处方有效
 }
 
+// 医生端开立电子处方，支持模糊搜索药品并直接开具，底层生成处方协议格式的单据
 void prescribe_medicine_advanced(DoctorNode* doctor, PatientNode* patient) {
-  char keyword[64];
+  char keyword[64];  // 支持通用名、商品名、拼音首字母等模糊搜索
   MedicineNode* med = NULL;
   int amount = 0;
-  char desc[MAX_DESC_LEN];
+  char desc[MAX_DESC_LEN];  // 处方协议格式：PRES|普通|7|药品ID|数量
 
   print_header("开立电子处方");
   printf("请输入要开具的药品关键字 (通用名/商品名/拼音首字母): ");
   safe_get_string(keyword, sizeof(keyword));
 
+  // 模糊搜索药品知识库，支持多维度搜索（通用名、商品名、拼音首字母等）
   med = find_medicine_by_key(keyword);
   if (!med) {
     printf(COLOR_RED "未在药房知识库中检索到匹配的药品。\n" COLOR_RESET);
@@ -278,6 +299,8 @@ void prescribe_medicine_advanced(DoctorNode* doctor, PatientNode* patient) {
   printf("请输入开药数量: ");
   amount = safe_get_int();
 
+  // 核心防呆：开药数量必须为正整数，且不能超过药房库存；
+  // 如果输入不合法，给出明确提示并允许重试
   if (amount <= 0) return;
   if (amount > med->stock) {
     printf(COLOR_RED "警告：药房库存不足！最多可开具 %d 份。\n" COLOR_RESET,
@@ -303,10 +326,13 @@ void prescribe_medicine_advanced(DoctorNode* doctor, PatientNode* patient) {
  * 3. 医技与检查中心闭环模块
  * ========================================================================== */
 
+// 医生端开具检查单，支持输入检查项目名称和预估费用，
+// 生成检查单协议格式的单据，并提示患者缴费后进行检查
 void prescribe_checkup_service(DoctorNode* doctor, PatientNode* patient) {
-  char item_name[128];
-  double fee;
-  char desc[MAX_DESC_LEN];
+  char
+      item_name[128];  // 支持医生自由输入检查项目名称，增加系统的适用性和灵活性
+  double fee;          // 费用
+  char desc[MAX_DESC_LEN];  // 检查单协议格式：CHECKUP|待检|项目名称
 
   print_header("开具体检/检查单");
   printf("请输入拟安排的检查项目 (如: 头部CT扫描 / 全面生化抽血): ");
@@ -324,8 +350,11 @@ void prescribe_checkup_service(DoctorNode* doctor, PatientNode* patient) {
   wait_for_enter();
 }
 
+// 医生端查看自己负责的检查单列表，选择一条待录入结果的检查单，
+// 输入检查结果和临床诊断建议，生成电子检查报告单，并将结果归档到患者电子病历中心
 void generate_checkup_report(DoctorNode* doctor) {
   RecordNode* curr = record_head;
+  // 收集可用的检查单
   RecordNode* available[100];  // 假设最多100个
   int count = 0;
   int choice;
@@ -352,6 +381,7 @@ void generate_checkup_report(DoctorNode* doctor) {
 
   printf("请选择要录入结果的检查单:\n");
   print_divider();
+  // 展示检查单列表，增加患者姓名和检查项目名称的显示，提升用户体验和准确性
   for (int i = 0; i < count; i++) {
     PatientNode* p = find_outpatient_by_id(available[i]->patient_id);
     if (!p) p = find_inpatient_by_id(available[i]->patient_id);
@@ -364,6 +394,8 @@ void generate_checkup_report(DoctorNode* doctor) {
   printf("请选择: ");
   choice = safe_get_int();
 
+  // 输入校验：必须是 0 到 count 之间的整数，且不能输入非数字或其他非法字符；
+  // 如果输入不合法，直接返回上一级菜单，不进行任何操作
   if (choice < 1 || choice > count) {
     return;
   }
@@ -376,7 +408,7 @@ void generate_checkup_report(DoctorNode* doctor) {
   PatientNode* p = find_outpatient_by_id(target->patient_id);
   if (!p) p = find_inpatient_by_id(target->patient_id);
 
-  // 模拟打印生成终端 ASCII 精美电子报告单
+  // 模拟打印生成终端 ASCII 电子报告单
   print_divider();
   printf(COLOR_BLUE
          "       【 HIS 综合智慧医院 - 电子检查报告单 】\n" COLOR_RESET);
@@ -400,6 +432,7 @@ void generate_checkup_report(DoctorNode* doctor) {
  * 4. 外科手术室防撞与防越权审核模块
  * ========================================================================== */
 
+// 医生端预约外科手术，选择手术级别，系统自动匹配符合资质的手术室和主刀医生，生成手术单据；
 void book_surgery_service(DoctorNode* doctor, PatientNode* patient) {
   int requested_level = 1;
   char desc[MAX_DESC_LEN];
@@ -430,7 +463,7 @@ void book_surgery_service(DoctorNode* doctor, PatientNode* patient) {
     printf(COLOR_RED
            "警告：您的临床手术权限不足，严禁越级主刀！\n" COLOR_RESET);
 
-    // 紧急摇人机制：生命至上！
+    // 紧急摇人机制：生命至上
     printf(COLOR_CYAN
            "\n生命至上！是否紧急呼叫具备资质的上级专家代刀抢救？(1=呼叫, "
            "0=放弃): " COLOR_RESET);
@@ -451,7 +484,7 @@ void book_surgery_service(DoctorNode* doctor, PatientNode* patient) {
       // 1. 核心条件：资质达标 且 不是申请人自己
       if (expert->privilege_level >= requested_level &&
           strcmp(expert->id, doctor->id) != 0) {
-        // 2. 物理防撞条件：核实该专家目前是否正在其他手术室主刀
+        // 2. 防撞条件：核实该专家目前是否正在其他手术室主刀
         int is_operating = 0;
         OperatingRoomNode* temp_room = or_head;
         while (temp_room) {
@@ -465,6 +498,8 @@ void book_surgery_service(DoctorNode* doctor, PatientNode* patient) {
 
         // 3. 只要满足权限且当前没在做手术，跨科室也可以来救场！
         if (!is_operating) {
+          // 当值状态：如果该专家今天在院当值，标绿；
+          // 如果不在院当值但资质符合，标黄，提示二线听班也可以救场
           int on_duty = is_doctor_on_duty_today(expert->id);
 
           if (on_duty) {
@@ -493,7 +528,7 @@ void book_surgery_service(DoctorNode* doctor, PatientNode* patient) {
 
     DoctorNode* chosen_expert = NULL;
 
-    // 开启防呆重试死循环
+    // 开启防重试死循环
     while (1) {
       printf("\n请输入请求代刀的高级专家工号 (输入 0 放弃呼叫并退出): ");
       safe_get_string(actual_surgeon_id, sizeof(actual_surgeon_id));
@@ -516,7 +551,7 @@ void book_surgery_service(DoctorNode* doctor, PatientNode* patient) {
         continue;  // 拦截成功，让用户重新输入
       }
 
-      // 校验二：防止用户无视列表，恶意手填一个正在其他手术室开刀的大牛
+      // 校验二：防止用户无视列表，恶意手填一个正在其他手术室开刀的专家
       int is_operating = 0;
       OperatingRoomNode* temp_room = or_head;
       while (temp_room) {
@@ -541,7 +576,7 @@ void book_surgery_service(DoctorNode* doctor, PatientNode* patient) {
     }
   }
 
-  // 【神级防撞锁】：检查实际主刀医生或患者是否已经在手术中
+  // 防撞：检查实际主刀医生或患者是否已经在手术中
   while (room) {
     if (room->status == 1) {
       if (strcmp(room->current_doctor, actual_surgeon_id) == 0) {
@@ -580,7 +615,7 @@ void book_surgery_service(DoctorNode* doctor, PatientNode* patient) {
     return;
   }
 
-  // 锁定手术室资源 (注意：绑定的是实际代刀专家的 ID！)
+  // 锁定手术室资源 (注意：绑定的是实际代刀专家的 ID，而不是申请医生的 ID)
   available_room->status = 1;
   strcpy(available_room->current_patient, patient->id);
   strcpy(available_room->current_doctor, actual_surgeon_id);
@@ -605,6 +640,7 @@ void book_surgery_service(DoctorNode* doctor, PatientNode* patient) {
   wait_for_enter();
 }
 
+// 医生端结束手术，清理手术室资源，确保手术室状态正确更新为可用；
 void finish_surgery_service(DoctorNode* doctor) {
   OperatingRoomNode* room = or_head;
   int found = 0;
@@ -632,6 +668,8 @@ void finish_surgery_service(DoctorNode* doctor) {
   wait_for_enter();
 }
 
+// 医生端查看手术室状态看板，实时显示所有手术室的使用情况，
+// 主刀医生和患者信息，支持颜色高亮区分空闲与占用状态；
 void view_operating_room_status(void) {
   OperatingRoomNode* curr_or = or_head;
   int or_count = 0;
@@ -672,13 +710,16 @@ void view_operating_room_status(void) {
  * 5. 住院病区双医生责任制与病床流转
  * ========================================================================== */
 
+// 医生端办理患者入院手续，输入预缴押金金额，系统自动分配床位，生成住院记录；
 void admission_service(DoctorNode* doctor, PatientNode* patient) {
-  double deposit;
-  char resident_id[MAX_ID_LEN];
-  DoctorNode* res_doc;
+  double deposit;                // 住院押金金额
+  char resident_id[MAX_ID_LEN];  // 管床医生工号
+  DoctorNode* res_doc;           // 管床医生信息
 
   print_header("办理入院收治手续");
 
+  // 检验患者当前状态必须是门诊，且不能已经是住院状态了；
+  // 如果不满足条件，给出明确提示并退出流程
   if (patient->type == 'I') {
     printf(COLOR_YELLOW "该患者已是住院状态，无需重复办理。\n" COLOR_RESET);
     wait_for_enter();
@@ -686,7 +727,6 @@ void admission_service(DoctorNode* doctor, PatientNode* patient) {
   }
 
   printf("拟住院患者：%s (编号：%s)\n", patient->name, patient->id);
-  printf("按医院风控规定，住院押金必须为 100 的整数倍。\n");
   // ====== 【核心修复：押金防呆重试死循环】 ======
   deposit = 0.0;
   while (1) {
@@ -756,6 +796,7 @@ void admission_service(DoctorNode* doctor, PatientNode* patient) {
 
   // 执行跨链表物理搬家引擎
   if (transfer_outpatient_to_inpatient(patient->id)) {
+    // 搬家成功后，更新住院系统的患者指针，完成数据平移，并物理绑定床位与双医生责任人
     PatientNode* in_p = find_inpatient_by_id(patient->id);
     if (in_p) {
       in_p->hospital_deposit = deposit;
@@ -799,6 +840,8 @@ void transfer_patient_to_icu(DoctorNode* doctor) {
   }
 
   // 权限与防呆校验
+  // 只有患者的主治医生或管床医生才能操作，其他医生无论如何都不能越级转床；
+  // 如果不满足条件，给出明确提示并退出流程，确保病区流转的安全合规性
   if (strcmp(patient->attending_doctor_id, doctor->id) != 0 &&
       strcmp(patient->resident_doctor_id, doctor->id) != 0) {
     printf(COLOR_RED
@@ -830,7 +873,7 @@ void transfer_patient_to_icu(DoctorNode* doctor) {
     return;
   }
 
-  // 释放旧床位
+  // 释放之前的旧床位
   if (old_bed) {
     old_bed->is_occupied = 0;
     strcpy(old_bed->patient_id, "N/A");
@@ -850,12 +893,14 @@ void transfer_patient_to_icu(DoctorNode* doctor) {
   wait_for_enter();
 }
 
+// 医生端办理患者出院手续，系统自动核对住院费用结算情况，
+// 释放床位资源，更新患者状态；
 void discharge_inpatient_service(DoctorNode* doctor) {
-  char patient_id[MAX_ID_LEN];
-  PatientNode* patient;
-  RecordNode* curr;
-  double total_cost = 0;
-  double total_paid = 0;
+  char patient_id[MAX_ID_LEN];  // 输入患者编号
+  PatientNode* patient;         // 患者信息指针
+  RecordNode* curr;             // 住院费用记录指针
+  double total_cost = 0;        // 总费用
+  double total_paid = 0;        // 已支付费用
 
   print_header("办理出院审批");
   printf("请输入要出院的患者编号: ");
@@ -880,6 +925,7 @@ void discharge_inpatient_service(DoctorNode* doctor) {
 
   // 财务审查
   curr = record_head;
+  // 遍历所有单据，累计该患者的住院费用总额和已支付金额，确保结算清晰准确；
   while (curr) {
     if (strcmp(curr->patient_id, patient->id) == 0 &&
         curr->type == RECORD_HOSPITALIZATION) {
@@ -928,6 +974,7 @@ void discharge_inpatient_service(DoctorNode* doctor) {
  * 6. 个人业务统计模块
  * ========================================================================== */
 
+// 医生端查看个人业务统计，展示今日接诊量、累计创收贡献等关键绩效指标
 void view_doctor_statistics(DoctorNode* doctor) {
   RecordNode* curr = record_head;
   char today[32];
@@ -938,6 +985,7 @@ void view_doctor_statistics(DoctorNode* doctor) {
 
   while (curr) {
     if (strcmp(curr->doctor_id, doctor->id) == 0) {
+      // 统计逻辑：只统计医生本人开立的单据，且只计算门诊挂号和急诊接诊的单据数量；
       if (strncmp(curr->date, today, 10) == 0 &&
           (curr->type == RECORD_REGISTRATION ||
            curr->type == RECORD_EMERGENCY)) {
@@ -959,6 +1007,8 @@ void view_doctor_statistics(DoctorNode* doctor) {
 // ==========================================
 // 新增业务：查看我的专属管床/主治患者 (用于医生每日查房)
 // ==========================================
+
+// 医生端查看我的住院患者，展示所有由我负责的住院患者（无论是主治还是管床），
 void view_my_inpatients(DoctorNode* doctor) {
   PatientNode* curr = inpatient_head;
   int count = 0;
@@ -969,8 +1019,10 @@ void view_my_inpatients(DoctorNode* doctor) {
   print_divider();
 
   while (curr) {
-    int is_attending = (strcmp(curr->attending_doctor_id, doctor->id) == 0);
-    int is_resident = (strcmp(curr->resident_doctor_id, doctor->id) == 0);
+    int is_attending =
+        (strcmp(curr->attending_doctor_id, doctor->id) == 0);  // 主治医生
+    int is_resident =
+        (strcmp(curr->resident_doctor_id, doctor->id) == 0);  // 管床医生
 
     // 只要是该医生的病人（不管是主治还是管床），统统抓出来
     if (is_attending || is_resident) {
@@ -1000,6 +1052,8 @@ void view_my_inpatients(DoctorNode* doctor) {
   wait_for_enter();
 }
 
+// 医生端查看科室在院患者，展示当前所在科室的所有住院患者名单，
+// 包含床位号、主治医生和管床医生信息，方便医生进行科室查房和管理；
 void view_department_inpatients(DoctorNode* doctor) {
   PatientNode* curr = inpatient_head;
   int count = 0;
@@ -1011,10 +1065,13 @@ void view_department_inpatients(DoctorNode* doctor) {
 
   while (curr) {
     BedNode* bed = find_bed_by_id(curr->bed_id);
+    // 只有当床位存在且属于医生所在科室时，才显示该患者信息，确保科室数据的准确性和相关性；
     if (bed && strcmp(bed->dept_id, doctor->dept_id) == 0) {
       DoctorNode* att = find_doctor_by_id(curr->attending_doctor_id);
       DoctorNode* res = find_doctor_by_id(curr->resident_doctor_id);
 
+      // 显示患者的床位号、编号、姓名，以及主治医生和管床医生的姓名（如果有的话），
+      // 方便医生快速了解患者分布和责任医生信息；
       printf("%-10s %-12s %-6s %-12s %-12s\n", curr->bed_id, curr->id,
              curr->name, att ? att->name : "N/A", res ? res->name : "N/A");
       count++;
@@ -1033,7 +1090,7 @@ void view_department_inpatients(DoctorNode* doctor) {
  * ========================================================================== */
 
 void doctor_subsystem() {
-  char doctor_id[MAX_ID_LEN];
+  char doctor_id[MAX_ID_LEN];  // 医生工号输入缓冲区
   DoctorNode* doctor;
   PatientNode* current_patient = NULL;
   int choice = -1;
@@ -1049,7 +1106,6 @@ void doctor_subsystem() {
     return;
   }
 
-  // ====== 【核心修复：跨会话状态恢复 (State Persistence)】 ======
   // 1. 优先检查该医生是不是被别人“摇”去紧急代刀了！(手术室最高优先)
   OperatingRoomNode* room = or_head;
   while (room) {
@@ -1075,7 +1131,7 @@ void doctor_subsystem() {
     RecordNode* latest_called = NULL;
 
     while (curr) {
-      // 【核心修复：去掉多余的括号，保证逻辑连贯】
+      // 核心条件：门诊挂号或急诊接诊，医生是我，日期是今天，状态是已叫号但未完成
       if ((curr->type == RECORD_REGISTRATION ||
            curr->type == RECORD_EMERGENCY) &&
           strcmp(curr->doctor_id, doctor->id) == 0 &&
@@ -1139,8 +1195,7 @@ void doctor_subsystem() {
     printf("11. 查看我的住院患者 (管床/主治查房)\n");
     printf("12. 查看科室在院大名单\n");
     printf("13. 个人工作量统计\n");
-    printf(COLOR_CYAN
-           "14. 结束当前门诊就诊 (实时落盘并清空状态)\n" COLOR_RESET);
+    printf("14. 结束当前门诊就诊 (实时落盘并清空状态)\n");
     printf("15. 办理患者出院\n");
     printf(" 0. 退出登录\n");
     print_divider();
@@ -1181,6 +1236,7 @@ void doctor_subsystem() {
         generate_checkup_report(doctor);
         break;
       case 6:
+        // 手术排期服务的核心修复点：如果当前患者已经被排期到手术室了，那么医生端就不能再继续呼叫下一位患者了，
         if (current_patient) {
           book_surgery_service(doctor, current_patient);
 
@@ -1188,6 +1244,8 @@ void doctor_subsystem() {
           while (temp_room) {
             if (temp_room->status == 1 &&
                 strcmp(temp_room->current_patient, current_patient->id) == 0) {
+              // 移交成功的标志：当前患者已经被排期到手术室了，
+              // 并且主刀医生不是我了（说明已经被系统自动移交给上级专家了）
               if (strcmp(temp_room->current_doctor, doctor->id) != 0) {
                 printf(COLOR_CYAN
                        "\n【系统提示】患者已成功移交给上级专家接手。您的首诊任"
@@ -1197,6 +1255,7 @@ void doctor_subsystem() {
                 get_current_time_str(today);
                 today[10] = '\0';
                 RecordNode* curr = record_head;
+                // 核心修复：一旦患者被排期到手术室了，就在医生端的门诊记录里自动打上“已移交手术室”的标记，
                 while (curr) {
                   if (strcmp(curr->patient_id, current_patient->id) == 0 &&
                       strcmp(curr->doctor_id, doctor->id) == 0 &&

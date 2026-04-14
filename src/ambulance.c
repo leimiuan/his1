@@ -5,9 +5,8 @@
 #include <string.h>
 
 #include "common.h"
-#include "utils.h"
-// [新增引入] 为了使用 data_manager 中关于医生的查询和资质校验函数
 #include "data_manager.h"
+#include "utils.h"
 
 /* ==========================================
  * 【新增引用】底层出勤日志与手术室结构
@@ -123,7 +122,7 @@ void ambulance_subsystem() {
           } else if (curr->status == AMB_DISPATCHED) {
             st_text = COLOR_RED "执行任务" COLOR_RESET;
           } else {
-            st_text = COLOR_YELLOW "维保消毒" COLOR_RESET;
+            st_text = COLOR_YELLOW "状态异常" COLOR_RESET;
           }
 
           printf("%-12s %-12s %-10s %-25s\n", curr->vehicle_id,
@@ -206,6 +205,7 @@ void ambulance_subsystem() {
           int has_patient = safe_get_int();
 
           if (has_patient == 1) {
+            // 如果有患者，直接触发急救直通建档流程，自动生成急诊单，并且在医生端大屏置顶亮红灯
             char p_id[MAX_ID_LEN], d_id[MAX_ID_LEN], intern_id[MAX_ID_LEN],
                 date[32], desc[MAX_DESC_LEN];
             int req_level;
@@ -331,7 +331,7 @@ void ambulance_subsystem() {
             add_new_record(p_id, d_id, RECORD_HOSPITALIZATION, auto_desc, 0.0,
                            1);
 
-            // ====== 【核心修复：跨模块资源强抢占，触动医生端雷达】 ======
+            // ====== 跨模块资源强抢占，触动医生端雷达 ======
             OperatingRoomNode* avail_room = or_head;
             while (avail_room) {
               if (avail_room->status == 0) break;  // 找一间空闲的房间
