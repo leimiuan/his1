@@ -75,6 +75,16 @@ static OperatingRoomNode* find_active_room_for_doctor(const char* doctor_id) {
   return NULL;
 }
 
+static const char* ward_type_label(WardType type) {
+  switch (type) {
+    case WARD_SINGLE:
+      return "单人床位";
+    case WARD_GENERAL:
+    default:
+      return "普通床位";
+  }
+}
+
 /* ==========================================================================
  * 1. 临床接诊与物理隔离队列模块
  * ========================================================================== */
@@ -719,6 +729,8 @@ void admission_service(DoctorNode* doctor, PatientNode* patient) {
   double deposit;                // 住院押金金额
   char resident_id[MAX_ID_LEN];  // 管床医生工号
   DoctorNode* res_doc;           // 管床医生信息
+  int bed_choice = 1;
+  WardType requested_type = WARD_GENERAL;
 
   print_header("办理入院收治手续");
 
@@ -789,11 +801,26 @@ void admission_service(DoctorNode* doctor, PatientNode* patient) {
            res_doc->name, res_doc->privilege_level);
   }
 
+  // 允许医生按患者需求选择床位类型（普通/单人）
+  while (1) {
+    printf("\n请选择收治床位类型:\n");
+    printf("  [1] 普通床位\n");
+    printf("  [2] 单人床位\n");
+    printf("请输入选项(1-2): ");
+    bed_choice = safe_get_int();
+    if (bed_choice == 1 || bed_choice == 2) {
+      break;
+    }
+    printf(COLOR_YELLOW "输入无效，请输入 1 或 2。\n" COLOR_RESET);
+  }
+
+  requested_type = (bed_choice == 2) ? WARD_SINGLE : WARD_GENERAL;
+
   // 分配物理床位
-  BedNode* bed = find_available_bed(doctor->dept_id, WARD_GENERAL);
+  BedNode* bed = find_available_bed(doctor->dept_id, requested_type);
   if (!bed) {
-    printf(COLOR_RED
-           "拦截：当前科室已无可用普通床位，无法收治入区！\n" COLOR_RESET);
+    printf(COLOR_RED "拦截：当前科室已无可用%s，无法收治入区！\n" COLOR_RESET,
+           ward_type_label(requested_type));
     wait_for_enter();
     return;
   }
@@ -817,6 +844,7 @@ void admission_service(DoctorNode* doctor, PatientNode* patient) {
       printf(COLOR_GREEN
              "\n入院办理成功！已完成门诊到住院系统的数据平移。\n" COLOR_RESET);
       printf("分配床位: %s\n", bed->bed_id);
+      printf("床位类型: %s\n", ward_type_label(requested_type));
       printf("主治医师: %s (工号:%s)\n", doctor->name, doctor->id);
       printf("管床医师: %s (工号:%s)\n", res_doc->name, res_doc->id);
     }
